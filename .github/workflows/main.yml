@@ -26,6 +26,9 @@ jobs:
       - name: Get packages
         run: flutter pub get
 
+      - name: Patch plugin proguard for AGP
+        run: find ~/.pub-cache -name "build.gradle" -exec sed -i 's/proguard-android\.txt/proguard-android-optimize.txt/g' {} +
+
       - name: Build Release APK
         run: flutter build apk --split-per-abi --release
 
