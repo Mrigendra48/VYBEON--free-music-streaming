@@ -69,9 +69,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     final isDownloaded = cache.isDownloaded(song.id);
     final isDownloading = cache.isDownloading(song.id);
     final totalMs = player.duration.inMilliseconds.toDouble();
-    final posMs = player.position.inMilliseconds
-        .toDouble()
-        .clamp(0.0, totalMs > 0 ? totalMs : 1.0);
 
     return Scaffold(
       body: AnimatedContainer(
@@ -189,38 +186,52 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 const SizedBox(height: 12),
 
                 // Seek Bar
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 3,
-                    thumbShape:
-                        const RoundSliderThumbShape(enabledThumbRadius: 6),
-                    overlayShape:
-                        const RoundSliderOverlayShape(overlayRadius: 12),
-                    activeTrackColor: Colors.white,
-                    inactiveTrackColor: Colors.white24,
-                    thumbColor: Colors.white,
-                  ),
-                  child: Slider(
-                    value: posMs,
-                    max: totalMs > 0 ? totalMs : 1.0,
-                    onChanged: (v) =>
-                        player.seek(Duration(milliseconds: v.round())),
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      _fmt(player.position),
-                      style: const TextStyle(
-                          fontSize: 12, color: DhunTheme.textSecondary),
-                    ),
-                    Text(
-                      _fmt(player.duration),
-                      style: const TextStyle(
-                          fontSize: 12, color: DhunTheme.textSecondary),
-                    ),
-                  ],
+                StreamBuilder<Duration>(
+                  stream: player.positionStream,
+                  initialData: player.position,
+                  builder: (_, snap) {
+                    final pos = snap.data ?? Duration.zero;
+                    final posMs = pos.inMilliseconds
+                        .toDouble()
+                        .clamp(0.0, totalMs > 0 ? totalMs : 1.0);
+                    return Column(
+                      children: [
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 3,
+                            thumbShape: const RoundSliderThumbShape(
+                                enabledThumbRadius: 6),
+                            overlayShape: const RoundSliderOverlayShape(
+                                overlayRadius: 12),
+                            activeTrackColor: Colors.white,
+                            inactiveTrackColor: Colors.white24,
+                            thumbColor: Colors.white,
+                          ),
+                          child: Slider(
+                            value: posMs,
+                            max: totalMs > 0 ? totalMs : 1.0,
+                            onChanged: (v) =>
+                                player.seek(Duration(milliseconds: v.round())),
+                          ),
+                        ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              _fmt(pos),
+                              style: const TextStyle(
+                                  fontSize: 12, color: DhunTheme.textSecondary),
+                            ),
+                            Text(
+                              _fmt(player.duration),
+                              style: const TextStyle(
+                                  fontSize: 12, color: DhunTheme.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
                 ),
 
                 const SizedBox(height: 8),

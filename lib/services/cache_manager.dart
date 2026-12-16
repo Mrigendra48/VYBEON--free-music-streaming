@@ -91,13 +91,20 @@ class CacheManager extends ChangeNotifier {
   }
 
   /// Downloads stream into bounded LRU cache in the background.
-  Future<void> cacheTrackInBackground(String songId, String streamUrl) async {
+  Future<void> cacheTrackInBackground(
+    String songId,
+    String streamUrl, {
+    Map<String, String> headers = const {},
+  }) async {
     try {
       final cacheDir = await _getCacheDir();
       final file = File('${cacheDir.path}/$songId.m4a');
       if (await file.exists()) return;
 
-      final res = await http.get(Uri.parse(streamUrl));
+      final res = await http.get(
+        Uri.parse(streamUrl),
+        headers: headers.isNotEmpty ? headers : null,
+      );
       if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
         await file.writeAsBytes(res.bodyBytes);
         await _enforceCacheLimit();
@@ -108,7 +115,11 @@ class CacheManager extends ChangeNotifier {
     }
   }
 
-  Future<void> downloadSong(String songId, String streamUrl) async {
+  Future<void> downloadSong(
+    String songId,
+    String streamUrl, {
+    Map<String, String> headers = const {},
+  }) async {
     if (_downloadingIds.contains(songId) || _downloadedIds.contains(songId)) {
       return;
     }
@@ -117,7 +128,10 @@ class CacheManager extends ChangeNotifier {
     try {
       final dlDir = await _getDownloadsDir();
       final file = File('${dlDir.path}/$songId.m4a');
-      final res = await http.get(Uri.parse(streamUrl));
+      final res = await http.get(
+        Uri.parse(streamUrl),
+        headers: headers.isNotEmpty ? headers : null,
+      );
       if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
         await file.writeAsBytes(res.bodyBytes);
       }

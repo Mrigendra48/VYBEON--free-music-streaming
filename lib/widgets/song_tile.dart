@@ -22,15 +22,19 @@ class SongTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<AudioPlayerService>();
-    final cache = context.watch<CacheManager>();
-    final isPlayingThis = player.currentSong?.id == song.id;
-    final isDownloaded = cache.isDownloaded(song.id);
+    final isPlayingThis = context.select<AudioPlayerService, bool>(
+      (p) => p.currentSong?.id == song.id,
+    );
+    final isDownloaded = context.select<CacheManager, bool>(
+      (c) => c.isDownloaded(song.id),
+    );
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
       onTap: onTap ??
-          () => player.playSong(song, contextQueue: contextQueue),
+          () => context
+              .read<AudioPlayerService>()
+              .playSong(song, contextQueue: contextQueue),
       leading: ClipRRect(
         borderRadius: BorderRadius.circular(4),
         child: song.thumbnailUrl.isNotEmpty
@@ -172,13 +176,17 @@ class SongTile extends StatelessWidget {
                   if (isDownloaded) {
                     await cache.removeDownload(song.id);
                   } else {
-                    final url = await api.getAudioStreamUrl(
+                    final stream = await api.getAudioStreamResult(
                       song.id,
                       title: song.title,
                       artist: song.artist,
                       quality: library.audioQuality,
                     );
-                    await cache.downloadSong(song.id, url);
+                    await cache.downloadSong(
+                      song.id,
+                      stream.url,
+                      headers: stream.headers,
+                    );
                   }
                 },
               ),

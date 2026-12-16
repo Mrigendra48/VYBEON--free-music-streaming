@@ -117,7 +117,6 @@ class AudioPlayerService extends ChangeNotifier {
       _syncHomeWidget();
       notifyListeners();
     });
-    _handler.player.positionStream.listen((_) => notifyListeners());
     _handler.player.durationStream.listen((d) {
       if (currentSong != null && d != null) {
         _handler.updateCurrentMediaItem(currentSong!, d);
@@ -125,6 +124,8 @@ class AudioPlayerService extends ChangeNotifier {
       notifyListeners();
     });
   }
+
+  Stream<Duration> get positionStream => _handler.player.positionStream;
 
   static const MethodChannel _widgetChannel =
       MethodChannel('com.dhun.app/widget');
@@ -237,7 +238,11 @@ class AudioPlayerService extends ChangeNotifier {
           ),
         );
         // Cache track in background respecting max cache size
-        unawaited(_cache.cacheTrackInBackground(song.id, stream.url));
+        unawaited(_cache.cacheTrackInBackground(
+          song.id,
+          stream.url,
+          headers: stream.headers,
+        ));
       }
 
       await _handler.player.play();
@@ -334,13 +339,13 @@ class AudioPlayerService extends ChangeNotifier {
   Future<void> downloadCurrentSong() async {
     final song = currentSong;
     if (song == null) return;
-    final url = await _api.getAudioStreamUrl(
+    final stream = await _api.getAudioStreamResult(
       song.id,
       title: song.title,
       artist: song.artist,
       quality: _library.audioQuality,
     );
-    await _cache.downloadSong(song.id, url);
+    await _cache.downloadSong(song.id, stream.url, headers: stream.headers);
   }
 
   void setSleepTimer(Duration? duration) {

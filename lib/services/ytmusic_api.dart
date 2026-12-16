@@ -461,222 +461,58 @@ class YTMusicApi {
     String? artist,
     AudioQuality quality = AudioQuality.high,
   }) async {
-    final isYtSignedIn = (authHeadersProvider?.call() ?? const {}).isNotEmpty;
+    // 1. Primary: Direct YouTube ANDROID 20 / IOS 20 Innertube player (~300ms, HTTP 206)
+    for (final client in _playerClients) {
+      try {
+        final result = await _fetchInnertubeStream(videoId, client, quality);
+        if (result != null) return result;
+      } catch (_) {}
+    }
 
-    // When signed into YouTube Music, try authenticated YouTube stream first
-    if (isYtSignedIn) {
-      for (final client in _playerClients) {
-        try {
-          final result = await _fetchInnertubeStream(videoId, client, quality);
-          if (result != null) return result;
-        } catch (_) {}
+    // 2. Fallback: YoutubeExplode 3.1.0
+    try {
+      final manifest = await _ytExplode.videos.streams
+          .getManifest(
+            videoId,
+            ytClients: [
+              YoutubeApiClient.androidVr,
+              YoutubeApiClient.tv,
+              YoutubeApiClient.ios,
+            ],
+          )
+          .timeout(const Duration(seconds: 8));
+      final audioStreams = manifest.audioOnly.toList()
+        ..sort((a, b) =>
+            a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
+
+      if (audioStreams.isNotEmpty) {
+        final chosen = switch (quality) {
+          AudioQuality.low => audioStreams.first,
+          AudioQuality.medium => audioStreams[audioStreams.length ~/ 2],
+          AudioQuality.high => audioStreams.last,
+        };
+        return AudioStreamResult(url: chosen.url.toString());
       }
-      try {
-        final manifest = await _ytExplode.videos.streams.getManifest(
-          videoId,
-          ytClients: [
-            YoutubeApiClient.androidVr,
-            YoutubeApiClient.ios,
-            YoutubeApiClient.tv,
-          ],
-        );
-        final audioStreams = manifest.audioOnly.toList()
-          ..sort((a, b) =>
-              a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
-
-        if (audioStreams.isNotEmpty) {
-          final chosen = switch (quality) {
-            AudioQuality.low => audioStreams.first,
-            AudioQuality.medium => audioStreams[audioStreams.length ~/ 2],
-            AudioQuality.high => audioStreams.last,
-          };
-          return AudioStreamResult(url: chosen.url.toString());
-        }
-      } catch (_) {}
-    }
-
-    // Fast, bot-free direct audio stream (primary for guest, backup if YT fails)
-    if (title != null && title.trim().isNotEmpty) {
-      try {
-        final direct = await _fetchSaavnStream(title, artist, quality);
-        if (direct != null) return direct;
-      } catch (_) {}
-    }
-
-    // Fallback: Stream directly from YouTube via YoutubeExplode 3.1.0
-    if (!isYtSignedIn) {
-      try {
-        final manifest = await _ytExplode.videos.streams.getManifest(
-          videoId,
-          ytClients: [
-            YoutubeApiClient.androidVr,
-            YoutubeApiClient.ios,
-            YoutubeApiClient.tv,
-          ],
-        );
-        final audioStreams = manifest.audioOnly.toList()
-          ..sort((a, b) =>
-              a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
-
-        if (audioStreams.isNotEmpty) {
-          final chosen = switch (quality) {
-            AudioQuality.low => audioStreams.first,
-            AudioQuality.medium => audioStreams[audioStreams.length ~/ 2],
-            AudioQuality.high => audioStreams.last,
-          };
-          return AudioStreamResult(url: chosen.url.toString());
-        }
-      } catch (_) {}
-
-      // Final fallback: Direct Innertube player
-      for (final client in _playerClients) {
-        try {
-          final result = await _fetchInnertubeStream(videoId, client, quality);
-          if (result != null) return result;
-        } catch (_) {}
-      }
-    }
+    } catch (_) {}
 
     throw Exception('No playable audio stream found for $videoId');
   }
 
-  Future<AudioStreamResult?> _fetchSaavnStream(
-    String title,
-    String? artist,
-    AudioQuality quality,
-  ) async {
-    final cleanTitle = title
-        .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
-        .split(RegExp(r'\||•'))
-        .first
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    if (cleanTitle.isEmpty) return null;
-
-    final cleanArtist = (artist ?? '').split(',').first.trim();
-    final hasArtist = cleanArtist.isNotEmpty &&
-        cleanArtist != 'Unknown Artist' &&
-        !RegExp(r'^\d+:\d+$').hasMatch(cleanArtist);
-    final query = hasArtist ? '$cleanTitle $cleanArtist' : cleanTitle;
-
-    final searchUri = Uri.parse(
-      'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=${Uri.encodeQueryComponent(query)}&n=5&p=1',
-    );
-    final searchRes = await _http.get(
-      searchUri,
-      headers: {'User-Agent': 'Mozilla/5.0'},
-    ).timeout(const Duration(seconds: 10));
-
-    if (searchRes.statusCode != 200) return null;
-    final searchJson = jsonDecode(searchRes.body) as Map<String, dynamic>;
-    final results = searchJson['results'] as List<dynamic>? ?? [];
-    if (results.isEmpty) return null;
-
-    final bestMatch = _pickBestSaavnMatch(results, cleanTitle, cleanArtist);
-    if (bestMatch == null) return null;
-
-    final encUrl = bestMatch['more_info']?['encrypted_media_url'] as String?;
-    if (encUrl == null || encUrl.isEmpty) return null;
-
-    final bitrate = switch (quality) {
-      AudioQuality.low => '96',
-      AudioQuality.medium => '160',
-      AudioQuality.high => '320',
-    };
-
-    final tokenUri = Uri.parse(
-      'https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${Uri.encodeQueryComponent(encUrl)}&bitrate=$bitrate&api_version=4&_format=json&ctx=web6dot0&_marker=0',
-    );
-    final tokenRes = await _http.get(
-      tokenUri,
-      headers: {'User-Agent': 'Mozilla/5.0'},
-    ).timeout(const Duration(seconds: 10));
-
-    if (tokenRes.statusCode != 200) return null;
-    final tokenJson = jsonDecode(tokenRes.body) as Map<String, dynamic>;
-    final authUrl = tokenJson['auth_url'] as String?;
-    if (authUrl == null || authUrl.isEmpty) return null;
-
-    final directUrl = authUrl
-        .replaceFirst('web.saavncdn.com', 'aac.saavncdn.com')
-        .split('?')
-        .first;
-    return AudioStreamResult(url: directUrl);
-  }
-
-  Map<String, dynamic>? _pickBestSaavnMatch(
-    List<dynamic> results,
-    String targetTitle,
-    String targetArtist,
-  ) {
-    Set<String> tokenize(String s) {
-      return s
-          .toLowerCase()
-          .replaceAll('&quot;', '"')
-          .replaceAll('&amp;', '&')
-          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
-          .split(RegExp(r'\s+'))
-          .where((w) => w.length >= 2)
-          .toSet();
-    }
-
-    final targetWords = tokenize(targetTitle);
-    if (targetWords.isEmpty) return null;
-    final normTarget = targetTitle.toLowerCase();
-
-    Map<String, dynamic>? best;
-    double bestScore = 0;
-
-    for (final raw in results) {
-      if (raw is! Map<String, dynamic>) continue;
-      final candidateTitle = (raw['title'] as String? ?? '')
-          .replaceAll('&quot;', '"')
-          .replaceAll('&amp;', '&');
-      final candidateWords = tokenize(candidateTitle);
-      if (candidateWords.isEmpty) continue;
-
-      final overlap = targetWords.intersection(candidateWords).length;
-      final ratio = overlap / targetWords.length;
-
-      // Require strong title match so a completely different song never plays
-      final exactSub = candidateTitle.toLowerCase().contains(normTarget) ||
-          normTarget.contains(candidateTitle.toLowerCase());
-      if (!exactSub && ratio < 0.6) continue;
-
-      double score = ratio;
-      if (exactSub) score += 0.5;
-      if (targetArtist.isNotEmpty) {
-        final sub = (raw['subtitle'] as String? ?? '').toLowerCase();
-        if (sub.contains(targetArtist.toLowerCase())) score += 0.4;
-      }
-
-      if (score > bestScore) {
-        bestScore = score;
-        best = raw;
-      }
-    }
-    return best;
-  }
-
   static const List<Map<String, dynamic>> _playerClients = [
     {
-      'clientName': 'ANDROID_VR',
-      'clientVersion': '1.60.19',
-      'deviceMake': 'Oculus',
-      'deviceModel': 'Quest 3',
-      'osName': 'Android',
-      'osVersion': '12L',
-      'androidSdkVersion': 32,
+      'clientName': 'ANDROID',
+      'clientVersion': '20.10.38',
+      'androidSdkVersion': 34,
       'hl': 'en',
       'gl': 'IN',
     },
     {
       'clientName': 'IOS',
-      'clientVersion': '19.45.4',
+      'clientVersion': '20.10.4',
       'deviceMake': 'Apple',
       'deviceModel': 'iPhone16,2',
       'osName': 'iPhone',
-      'osVersion': '18.1.0.22B83',
+      'osVersion': '18.3.2.22D82',
       'hl': 'en',
       'gl': 'IN',
     },
@@ -688,10 +524,9 @@ class YTMusicApi {
     AudioQuality quality,
   ) async {
     final userAgent = client['clientName'] == 'IOS'
-        ? 'com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X)'
-        : 'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1) gzip';
+        ? 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)'
+        : 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
 
-    final auth = authHeadersProvider?.call() ?? const {};
     final uri = Uri.parse(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
     );
@@ -701,7 +536,6 @@ class YTMusicApi {
           headers: {
             'Content-Type': 'application/json',
             'User-Agent': userAgent,
-            ...auth,
           },
           body: jsonEncode({
             'context': {'client': client},

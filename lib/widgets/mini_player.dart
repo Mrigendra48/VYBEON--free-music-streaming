@@ -18,8 +18,6 @@ class MiniPlayer extends StatelessWidget {
     if (song == null) return const SizedBox.shrink();
 
     final totalMs = player.duration.inMilliseconds;
-    final posMs = player.position.inMilliseconds;
-    final progress = totalMs > 0 ? (posMs / totalMs).clamp(0.0, 1.0) : 0.0;
     final isLiked = library.isLiked(song.id);
 
     if (player.lastError != null) {
@@ -156,13 +154,23 @@ class MiniPlayer extends StatelessWidget {
             ),
             ClipRRect(
               borderRadius: const BorderRadius.vertical(
-                bottom: Radius.circular(8),
+                bottom: Radius.circular(14),
               ),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 2.5,
-                backgroundColor: Colors.white12,
-                valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+              child: StreamBuilder<Duration>(
+                stream: player.positionStream,
+                initialData: player.position,
+                builder: (_, snap) {
+                  final posMs = (snap.data ?? Duration.zero).inMilliseconds;
+                  final progress =
+                      totalMs > 0 ? (posMs / totalMs).clamp(0.0, 1.0) : 0.0;
+                  return LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 2.5,
+                    backgroundColor: Colors.white12,
+                    valueColor:
+                        const AlwaysStoppedAnimation<Color>(Colors.white),
+                  );
+                },
               ),
             ),
           ],
