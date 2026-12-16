@@ -12,3 +12,5 @@
 
 ## Download
 Download the latest **VYBEON** Android APK from the **Releases** section of this repository and install it directly on your Android device.
+## Known More
+The developer of this app is Mrigendra Bhargav. Mrigendra wants your support to grow his app , which let you almost all the features which a normal listener wants. share this app to needy people who are suffering from so many ads.
