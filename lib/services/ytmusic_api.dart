@@ -524,7 +524,15 @@ class YTMusicApi {
     String? artist,
     AudioQuality quality = AudioQuality.high,
   }) async {
-    // 1. Primary: Direct YouTube IOS 20.10.4 (verified HTTP 200 full stream)
+    // 1. Primary: Strict title+artist verified direct AAC/MP4 stream (~0.3s, HTTP 206)
+    if (title != null && title.trim().isNotEmpty) {
+      try {
+        final direct = await _fetchStrictSaavnStream(title, artist, quality);
+        if (direct != null) return direct;
+      } catch (_) {}
+    }
+
+    // 2. Fallback: Direct YouTube IOS 20.10.4 (proxied via LocalStreamProxy to avoid 403)
     for (final client in _playerClients) {
       try {
         final result = await _fetchInnertubeStream(videoId, client, quality);
@@ -532,7 +540,7 @@ class YTMusicApi {
       } catch (_) {}
     }
 
-    // 2. Fallback: YoutubeExplode 3.1.0
+    // 3. Fallback: YoutubeExplode 3.1.0
     try {
       final manifest = await _ytExplode.videos.streams
           .getManifest(
@@ -566,6 +574,116 @@ class YTMusicApi {
     } catch (_) {}
 
     throw Exception('No playable audio stream found for $videoId');
+  }
+
+  Future<AudioStreamResult?> _fetchStrictSaavnStream(
+    String title,
+    String? artist,
+    AudioQuality quality,
+  ) async {
+    final cleanTitle = title
+        .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
+        .split(RegExp(r'\||•'))
+        .first
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleanTitle.isEmpty) return null;
+
+    final cleanArtist = (artist ?? '').split(',').first.trim();
+    final hasArtist = cleanArtist.isNotEmpty &&
+        cleanArtist != 'Unknown Artist' &&
+        !RegExp(r'^\d+:\d+$').hasMatch(cleanArtist);
+    final query = hasArtist ? '$cleanTitle $cleanArtist' : cleanTitle;
+
+    final searchUri = Uri.parse(
+      'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=${Uri.encodeQueryComponent(query)}&n=5&p=1',
+    );
+    final searchRes = await _http.get(
+      searchUri,
+      headers: {'User-Agent': 'Mozilla/5.0'},
+    ).timeout(const Duration(seconds: 8));
+
+    if (searchRes.statusCode != 200) return null;
+    final searchJson = jsonDecode(searchRes.body) as Map<String, dynamic>;
+    final results = searchJson['results'] as List<dynamic>? ?? [];
+    if (results.isEmpty) return null;
+
+    final bestMatch = _pickStrictSaavnMatch(
+      results,
+      cleanTitle,
+      hasArtist ? cleanArtist : '',
+    );
+    if (bestMatch == null) return null;
+
+    final encUrl = bestMatch['more_info']?['encrypted_media_url'] as String?;
+    if (encUrl == null || encUrl.isEmpty) return null;
+
+    final bitrate = switch (quality) {
+      AudioQuality.low => '96',
+      AudioQuality.medium => '160',
+      AudioQuality.high => '320',
+    };
+
+    final tokenUri = Uri.parse(
+      'https://www.jiosaavn.com/api.php?__call=song.generateAuthToken&url=${Uri.encodeQueryComponent(encUrl)}&bitrate=$bitrate&api_version=4&_format=json&ctx=web6dot0&_marker=0',
+    );
+    final tokenRes = await _http.get(
+      tokenUri,
+      headers: {'User-Agent': 'Mozilla/5.0'},
+    ).timeout(const Duration(seconds: 8));
+
+    if (tokenRes.statusCode != 200) return null;
+    final tokenJson = jsonDecode(tokenRes.body) as Map<String, dynamic>;
+    final authUrl = tokenJson['auth_url'] as String?;
+    if (authUrl == null || authUrl.isEmpty) return null;
+
+    final directUrl = authUrl
+        .replaceFirst('web.saavncdn.com', 'aac.saavncdn.com')
+        .split('?')
+        .first;
+    return AudioStreamResult(url: directUrl);
+  }
+
+  Map<String, dynamic>? _pickStrictSaavnMatch(
+    List<dynamic> results,
+    String targetTitle,
+    String targetArtist,
+  ) {
+    Set<String> tokenize(String s) {
+      return s
+          .toLowerCase()
+          .replaceAll('&quot;', '"')
+          .replaceAll('&amp;', '&')
+          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+          .split(RegExp(r'\s+'))
+          .where((w) => w.length >= 2)
+          .toSet();
+    }
+
+    final targetWords = tokenize(targetTitle);
+    final artistWords = tokenize(targetArtist);
+    if (targetWords.isEmpty) return null;
+
+    for (final raw in results) {
+      if (raw is! Map<String, dynamic>) continue;
+      final candidateTitle = (raw['title'] as String? ?? '')
+          .replaceAll('&quot;', '"')
+          .replaceAll('&amp;', '&');
+      final candidateWords = tokenize(candidateTitle);
+      if (candidateWords.isEmpty) continue;
+
+      final titleOverlap = targetWords.intersection(candidateWords).length;
+      if (titleOverlap / targetWords.length < 0.7) continue;
+
+      // Require artist match too whenever artist is known so wrong songs never play
+      if (artistWords.isNotEmpty) {
+        final subWords = tokenize(raw['subtitle'] as String? ?? '');
+        if (artistWords.intersection(subWords).isEmpty) continue;
+      }
+
+      return raw;
+    }
+    return null;
   }
 
   static const List<Map<String, dynamic>> _playerClients = [

@@ -9,6 +9,7 @@ import 'package:just_audio/just_audio.dart';
 import '../models/song.dart';
 import 'cache_manager.dart';
 import 'library_service.dart';
+import 'local_stream_proxy.dart';
 import 'ytmusic_api.dart';
 
 enum RepeatMode { off, all, one }
@@ -85,6 +86,7 @@ class AudioPlayerService extends ChangeNotifier {
   final YTMusicApi _api;
   final CacheManager _cache;
   final LibraryService _library;
+  final LocalStreamProxy _proxy = LocalStreamProxy();
 
   final List<Song> _queue = [];
   int _currentIndex = -1;
@@ -232,10 +234,16 @@ class AudioPlayerService extends ChangeNotifier {
           quality: _library.audioQuality,
         );
         try {
+          final playUrl = stream.headers.isNotEmpty &&
+                  !stream.url.contains('.m3u8')
+              ? await _proxy.registerUrl(stream.url, headers: stream.headers)
+              : stream.url;
           await _handler.player.setAudioSource(
             AudioSource.uri(
-              Uri.parse(stream.url),
-              headers: stream.headers.isNotEmpty ? stream.headers : null,
+              Uri.parse(playUrl),
+              headers: (playUrl == stream.url && stream.headers.isNotEmpty)
+                  ? stream.headers
+                  : null,
             ),
           );
           // Cache track in background respecting max cache size
@@ -250,10 +258,17 @@ class AudioPlayerService extends ChangeNotifier {
             quality: _library.audioQuality,
           );
           if (backup == null) rethrow;
+          final backupPlayUrl = backup.headers.isNotEmpty &&
+                  !backup.url.contains('.m3u8')
+              ? await _proxy.registerUrl(backup.url, headers: backup.headers)
+              : backup.url;
           await _handler.player.setAudioSource(
             AudioSource.uri(
-              Uri.parse(backup.url),
-              headers: backup.headers.isNotEmpty ? backup.headers : null,
+              Uri.parse(backupPlayUrl),
+              headers: (backupPlayUrl == backup.url &&
+                      backup.headers.isNotEmpty)
+                  ? backup.headers
+                  : null,
             ),
           );
         }
