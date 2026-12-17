@@ -455,13 +455,76 @@ class YTMusicApi {
     return result.url;
   }
 
+  Future<AudioStreamResult?> getBackupAudioStream(
+    String videoId, {
+    AudioQuality quality = AudioQuality.high,
+  }) async {
+    // 1. Try IOS HLS manifest (.m3u8) which ExoPlayer plays natively
+    try {
+      const userAgent =
+          'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+      final res = await _http
+          .post(
+            Uri.parse(
+                'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'),
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': userAgent,
+            },
+            body: jsonEncode({
+              'context': {'client': _playerClients.first},
+              'videoId': videoId,
+              'contentCheckOk': true,
+              'racyCheckOk': true,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final hlsUrl = data['streamingData']?['hlsManifestUrl'] as String?;
+        if (hlsUrl != null && hlsUrl.isNotEmpty) {
+          return AudioStreamResult(
+            url: hlsUrl,
+            headers: const {'User-Agent': userAgent},
+          );
+        }
+      }
+    } catch (_) {}
+
+    // 2. Try YoutubeExplode 3.1.0
+    try {
+      final manifest = await _ytExplode.videos.streams
+          .getManifest(
+            videoId,
+            ytClients: [
+              YoutubeApiClient.ios,
+              YoutubeApiClient.androidVr,
+              YoutubeApiClient.tv,
+            ],
+          )
+          .timeout(const Duration(seconds: 8));
+      final audioStreams = manifest.audioOnly.toList()
+        ..sort((a, b) =>
+            a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
+      if (audioStreams.isNotEmpty) {
+        final chosen = switch (quality) {
+          AudioQuality.low => audioStreams.first,
+          AudioQuality.medium => audioStreams[audioStreams.length ~/ 2],
+          AudioQuality.high => audioStreams.last,
+        };
+        return AudioStreamResult(url: chosen.url.toString());
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<AudioStreamResult> getAudioStreamResult(
     String videoId, {
     String? title,
     String? artist,
     AudioQuality quality = AudioQuality.high,
   }) async {
-    // 1. Primary: Direct YouTube ANDROID 20 / IOS 20 Innertube player (~300ms, HTTP 206)
+    // 1. Primary: Direct YouTube IOS 20.10.4 (verified HTTP 200 full stream)
     for (final client in _playerClients) {
       try {
         final result = await _fetchInnertubeStream(videoId, client, quality);
@@ -475,15 +538,22 @@ class YTMusicApi {
           .getManifest(
             videoId,
             ytClients: [
+              YoutubeApiClient.ios,
               YoutubeApiClient.androidVr,
               YoutubeApiClient.tv,
-              YoutubeApiClient.ios,
             ],
           )
           .timeout(const Duration(seconds: 8));
-      final audioStreams = manifest.audioOnly.toList()
+      final mp4Streams = manifest.audioOnly
+          .where((s) => s.container.name.toLowerCase() == 'mp4')
+          .toList()
         ..sort((a, b) =>
             a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond));
+      final audioStreams = mp4Streams.isNotEmpty
+          ? mp4Streams
+          : (manifest.audioOnly.toList()
+            ..sort((a, b) =>
+                a.bitrate.bitsPerSecond.compareTo(b.bitrate.bitsPerSecond)));
 
       if (audioStreams.isNotEmpty) {
         final chosen = switch (quality) {
@@ -499,13 +569,6 @@ class YTMusicApi {
   }
 
   static const List<Map<String, dynamic>> _playerClients = [
-    {
-      'clientName': 'ANDROID',
-      'clientVersion': '20.10.38',
-      'androidSdkVersion': 34,
-      'hl': 'en',
-      'gl': 'IN',
-    },
     {
       'clientName': 'IOS',
       'clientVersion': '20.10.4',
@@ -523,9 +586,8 @@ class YTMusicApi {
     Map<String, dynamic> client,
     AudioQuality quality,
   ) async {
-    final userAgent = client['clientName'] == 'IOS'
-        ? 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)'
-        : 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
+    const userAgent =
+        'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
 
     final uri = Uri.parse(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -548,34 +610,54 @@ class YTMusicApi {
 
     if (res.statusCode != 200) return null;
     final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final formats =
-        (data['streamingData']?['adaptiveFormats'] as List<dynamic>?) ?? [];
+    final streamingData = data['streamingData'] as Map<String, dynamic>?;
+    if (streamingData == null) return null;
 
-    final audioFormats = formats.where((f) {
+    final formats = (streamingData['adaptiveFormats'] as List<dynamic>?) ?? [];
+
+    // Prefer audio/mp4 (itag 140/139) for rock-solid ExoPlayer compatibility
+    final mp4Audio = formats.where((f) {
       final mime = (f['mimeType'] as String? ?? '');
       final url = (f['url'] as String? ?? '');
-      return mime.startsWith('audio/') && url.isNotEmpty;
+      return mime.startsWith('audio/mp4') && url.isNotEmpty;
     }).toList();
 
-    if (audioFormats.isEmpty) return null;
+    final audioFormats = mp4Audio.isNotEmpty
+        ? mp4Audio
+        : formats.where((f) {
+            final mime = (f['mimeType'] as String? ?? '');
+            final url = (f['url'] as String? ?? '');
+            return mime.startsWith('audio/') && url.isNotEmpty;
+          }).toList();
 
-    audioFormats.sort((a, b) {
-      final ba = (a['bitrate'] as int?) ?? 0;
-      final bb = (b['bitrate'] as int?) ?? 0;
-      return ba.compareTo(bb);
-    });
+    if (audioFormats.isNotEmpty) {
+      audioFormats.sort((a, b) {
+        final ba = (a['bitrate'] as int?) ?? 0;
+        final bb = (b['bitrate'] as int?) ?? 0;
+        return ba.compareTo(bb);
+      });
 
-    final chosenUrl = switch (quality) {
-      AudioQuality.low => audioFormats.first['url'] as String,
-      AudioQuality.medium =>
-        audioFormats[audioFormats.length ~/ 2]['url'] as String,
-      AudioQuality.high => audioFormats.last['url'] as String,
-    };
+      final chosenUrl = switch (quality) {
+        AudioQuality.low => audioFormats.first['url'] as String,
+        AudioQuality.medium =>
+          audioFormats[audioFormats.length ~/ 2]['url'] as String,
+        AudioQuality.high => audioFormats.last['url'] as String,
+      };
 
-    return AudioStreamResult(
-      url: chosenUrl,
-      headers: {'User-Agent': userAgent},
-    );
+      return AudioStreamResult(
+        url: chosenUrl,
+        headers: const {'User-Agent': userAgent},
+      );
+    }
+
+    final hlsUrl = streamingData['hlsManifestUrl'] as String?;
+    if (hlsUrl != null && hlsUrl.isNotEmpty) {
+      return AudioStreamResult(
+        url: hlsUrl,
+        headers: const {'User-Agent': userAgent},
+      );
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------------

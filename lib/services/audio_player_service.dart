@@ -231,18 +231,32 @@ class AudioPlayerService extends ChangeNotifier {
           artist: song.artist,
           quality: _library.audioQuality,
         );
-        await _handler.player.setAudioSource(
-          AudioSource.uri(
-            Uri.parse(stream.url),
-            headers: stream.headers.isNotEmpty ? stream.headers : null,
-          ),
-        );
-        // Cache track in background respecting max cache size
-        unawaited(_cache.cacheTrackInBackground(
-          song.id,
-          stream.url,
-          headers: stream.headers,
-        ));
+        try {
+          await _handler.player.setAudioSource(
+            AudioSource.uri(
+              Uri.parse(stream.url),
+              headers: stream.headers.isNotEmpty ? stream.headers : null,
+            ),
+          );
+          // Cache track in background respecting max cache size
+          unawaited(_cache.cacheTrackInBackground(
+            song.id,
+            stream.url,
+            headers: stream.headers,
+          ));
+        } catch (_) {
+          final backup = await _api.getBackupAudioStream(
+            song.id,
+            quality: _library.audioQuality,
+          );
+          if (backup == null) rethrow;
+          await _handler.player.setAudioSource(
+            AudioSource.uri(
+              Uri.parse(backup.url),
+              headers: backup.headers.isNotEmpty ? backup.headers : null,
+            ),
+          );
+        }
       }
 
       await _handler.player.play();
